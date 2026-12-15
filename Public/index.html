@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pigeon</title>
+<style>
+:root{
+  --bg:#eef2f5; --panel:#ffffff; --ink:#14232e; --muted:#667985; --line:#d9e1e7;
+  --me:#2f5d7c; --me-ink:#ffffff; --them:#ffffff; --live:#2e9e6b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0f1a22; --panel:#15232d; --ink:#e6eef3; --muted:#8fa2b0; --line:#23333e;
+         --me:#3b7aa3; --them:#1b2c38; }
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--me);outline-offset:2px}
+
+/* Login */
+#login{height:100%;display:grid;place-content:center;gap:12px;padding:24px;max-width:360px;margin:auto}
+#login h1{margin:0;font-size:2rem;letter-spacing:-.02em}
+#login p{margin:0;color:var(--muted)}
+#login input{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+#login button,#send{padding:12px 18px;border:0;border-radius:10px;background:var(--me);color:var(--me-ink);cursor:pointer}
+#err{color:#c0392b;min-height:1.4em;font-size:.9rem}
+
+/* App layout */
+#app{height:100dvh;display:grid;grid-template-columns:320px 1fr}
+.list{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.list header,.chat header{padding:14px 16px;padding-top:calc(14px + env(safe-area-inset-top,0px));border-bottom:1px solid var(--line);font-weight:600;display:flex;align-items:center;gap:10px}
+#people{overflow-y:auto;flex:1}
+.person{display:flex;align-items:center;gap:12px;width:100%;padding:12px 16px;background:none;border:0;border-bottom:1px solid var(--line);text-align:left;cursor:pointer}
+.person:hover{background:var(--bg)}
+.avatar{width:40px;height:40px;border-radius:50%;background:var(--me);color:var(--me-ink);display:grid;place-content:center;font-weight:600;flex:none}
+.person .name{flex:1;overflow:hidden;text-overflow:ellipsis}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--line)}
+.dot.on{background:var(--live)}
+.badge{background:var(--live);color:#fff;border-radius:999px;font-size:.75rem;padding:1px 8px}
+.empty{padding:24px 16px;color:var(--muted)}
+
+.chat{display:flex;flex-direction:column;min-height:0}
+#msgs{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:6px}
+.msg{max-width:78%;padding:8px 12px;border-radius:16px;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.me{align-self:flex-end;background:var(--me);color:var(--me-ink);border-bottom-right-radius:4px}
+.msg.them{align-self:flex-start;background:var(--them);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg time{display:block;font-size:.7rem;opacity:.7;text-align:right;margin-top:2px}
+#composer{display:flex;gap:8px;padding:10px 12px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:var(--panel)}
+#text{flex:1;padding:12px 14px;border:1px solid var(--line);border-radius:22px;background:var(--bg)}
+#send{border-radius:22px}
+#back{display:none;background:none;border:0;font-size:1.4rem;cursor:pointer;padding:0 6px}
+.placeholder{margin:auto;color:var(--muted)}
+
+/* Phones: one panel at a time */
+@media (max-width:700px){
+  #app{grid-template-columns:1fr}
+  #app .chat{display:none}
+  #app.in-chat .list{display:none}
+  #app.in-chat .chat{display:flex}
+  #back{display:block}
+}
+</style>
+</head>
+<body>
+
+<form id="login">
+  <h1>Pigeon</h1>
+  <p>Pick a username to start chatting.</p>
+  <input id="name" placeholder="Username" autocomplete="username" autocapitalize="none" required>
+  <div id="err" role="alert"></div>
+  <button>Start chatting</button>
+</form>
+
+<div id="app" hidden>
+  <aside class="list">
+    <header>Chats <span id="me" style="margin-left:auto;color:var(--muted);font-weight:400"></span></header>
+    <div id="people"></div>
+  </aside>
+  <main class="chat">
+    <header><button id="back" aria-label="Back to chats">‹</button><span id="title">Select a chat</span></header>
+    <div id="msgs"><div class="placeholder">Choose someone from the list.</div></div>
+    <form id="composer" hidden>
+      <input id="text" placeholder="Message" autocomplete="off" maxlength="2000">
+      <button id="send">Send</button>
+    </form>
+  </main>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const socket = io();
+let me = localStorage.getItem("pigeon-name");
+let current = null;
+let users = [];
+const unread = {};
+
+function login(name) {
+  socket.emit("login", name, (res) => {
+    if (res.error) {
+      localStorage.removeItem("pigeon-name");
+      $("#login").hidden = false; $("#app").hidden = true;
+      $("#err").textContent = res.error;
+      return;
+    }
+    me = name;
+    localStorage.setItem("pigeon-name", name);
+    $("#me").textContent = name;
+    $("#login").hidden = true; $("#app").hidden = false;
+  });
+}
+
+socket.on("connect", () => { if (me) login(me); });
+$("#login").addEventListener("submit", (e) => { e.preventDefault(); login($("#name").value.trim()); });
+
+socket.on("users", (list) => { users = list.filter((u) => u.name !== me); renderPeople(); });
+
+function renderPeople() {
+  const box = $("#people");
+  box.replaceChildren();
+  if (!users.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = "No one else is here yet. Open the app in another browser to test.";
+    box.append(d);
+    return;
+  }
+  users.forEach((u) => {
+    const b = document.createElement("button");
+    b.className = "person";
+    const av = document.createElement("div"); av.className = "avatar"; av.textContent = u.name[0].toUpperCase();
+    const nm = document.createElement("span"); nm.className = "name"; nm.textContent = u.name;
+    const dot = document.createElement("span"); dot.className = "dot" + (u.online ? " on" : "");
+    b.append(av, nm);
+    if (unread[u.name]) { const n = document.createElement("span"); n.className = "badge"; n.textContent = unread[u.name]; b.append(n); }
+    b.append(dot);
+    b.onclick = () => openChat(u.name);
+    box.append(b);
+  });
+}
+
+function openChat(name) {
+  current = name;
+  unread[name] = 0;
+  renderPeople();
+  $("#app").classList.add("in-chat");
+  $("#title").textContent = name;
+  $("#composer").hidden = false;
+  $("#msgs").replaceChildren();
+  socket.emit("history", name, (rows) => { rows.forEach(addBubble); $("#text").focus(); });
+}
+
+function addBubble(m) {
+  const box = $("#msgs");
+  const el = document.createElement("div");
+  el.className = "msg " + (m.from === me ? "me" : "them");
+  el.textContent = m.text;
+  const t = document.createElement("time");
+  t.textContent = new Date(m.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  el.append(t);
+  box.append(el);
+  box.scrollTop = box.scrollHeight;
+}
+
+socket.on("message", (m) => {
+  const other = m.from === me ? m.to : m.from;
+  if (other === current) addBubble(m);
+  else { unread[other] = (unread[other] || 0) + 1; renderPeople(); }
+});
+
+$("#composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("#text").value.trim();
+  if (!text || !current) return;
+  socket.emit("message", { to: current, text });
+  $("#text").value = "";
+});
+
+$("#back").onclick = () => { current = null; $("#app").classList.remove("in-chat"); };
+</script>
+</body>
+</html>
